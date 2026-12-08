@@ -31,7 +31,7 @@ func TestAddPage(t *testing.T) {
 	page.AddPage([]byte("/qux"), []byte("192.70.34.23"), 2)
 	page.AddPage([]byte("/mock"), []byte("192.30.23.56"), 5)
 
-	err, value := page.ReadValueFromBucket([]byte("/mock"))
+	err, value, _ := page.ReadValueFromBucket([]byte("/mock"))
 	fmt.Println(err)
 	fmt.Printf("%s \n", string(value))
 	if err != nil {
@@ -41,7 +41,7 @@ func TestAddPage(t *testing.T) {
 	page.AddPage([]byte("/todel"), []byte("192.66.255.255"), 0)
 	page.AddPage([]byte("/todel"), []byte("192.66.245.255"), 0)
 
-	err1, value := page.ReadValueFromBucket([]byte("/todel"))
+	err1, value, _ := page.ReadValueFromBucket([]byte("/todel"))
 	t.Log(string(value))
 	if err1 != nil {
 		t.Fail()

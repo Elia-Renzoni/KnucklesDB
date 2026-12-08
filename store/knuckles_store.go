@@ -11,9 +11,7 @@
 *   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 *   See the License for the specific language governing permissions and
 *   limitations under the License.
-*/
-
-
+ */
 
 /**
 *	This file contains the interface through which the server will access the data
@@ -25,8 +23,6 @@ package store
 import (
 	"knucklesdb/consensus"
 )
-
-
 
 type KnucklesMap struct {
 	// current size of the main data structure
@@ -49,15 +45,15 @@ type KnucklesMap struct {
 }
 
 func NewKnucklesMap(bPool *BufferPool, t *AddressBinder, h *SpookyHash, queue *SingularUpdateQueue, walAPI *Recover,
-	                buffer *consensus.InfectionBuffer) *KnucklesMap {
+	buffer *consensus.InfectionBuffer) *KnucklesMap {
 	return &KnucklesMap{
 		size:              0,
 		bufferPool:        bPool,
 		addressTranslator: t,
 		hasher:            h,
-		updateQueue: queue,
-		walAPI: walAPI,
-		bufferToInfect: buffer,
+		updateQueue:       queue,
+		walAPI:            walAPI,
+		bufferToInfect:    buffer,
 	}
 }
 
@@ -82,7 +78,7 @@ func (k *KnucklesMap) Set(key []byte, value []byte, version int, infectionFlag b
 
 	_, _, currentVersion := k.Get(key)
 
-	// if the write is sent by a client set the entry into the 
+	// if the write is sent by a client set the entry into the
 	// infection buffer.
 	if infectionFlag {
 		k.bufferToInfect.WriteInfection(consensus.NewEntry(key, value, currentVersion))

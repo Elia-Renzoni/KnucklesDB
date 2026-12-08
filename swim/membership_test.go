@@ -18,11 +18,13 @@ package swim_test
 
 import (
 	"testing"
+	"sync"
 	"knucklesdb/swim"
+	"knucklesdb/wal"
 )
 
 func TestIsSeed(t *testing.T) {
-	clusterManager := swim.NewClusterManager()
+	clusterManager := swim.NewClusterManager(&sync.WaitGroup{}, swim.NewCluster(), wal.NewErrorsLogger(), nil)
 
 	result, err := clusterManager.IsSeed("127.0.0.1", 5050)
 	if err != nil {

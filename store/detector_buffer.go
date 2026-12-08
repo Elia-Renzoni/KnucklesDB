@@ -11,10 +11,7 @@
 *   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 *   See the License for the specific language governing permissions and
 *   limitations under the License.
-*/
-
-
-
+ */
 
 /**
 *	This file contains the implementation of the clock page replacement algorithm.
@@ -23,26 +20,22 @@
 package store
 
 import (
-	"sync"
-	"time"
 	"knucklesdb/wal"
 )
 
 type DetectorBuffer struct {
 	buffer     map[string]*Victim
 	bufferSize int
-	wg         sync.WaitGroup
 	bufferPool *BufferPool
-	logger *wal.InfoLogger
+	logger     *wal.InfoLogger
 }
 
-func NewDetectorBuffer(bPool *BufferPool, wg sync.WaitGroup, logger *wal.InfoLogger) *DetectorBuffer {
+func NewDetectorBuffer(bPool *BufferPool, logger *wal.InfoLogger) *DetectorBuffer {
 	return &DetectorBuffer{
 		buffer:     make(map[string]*Victim),
 		bufferSize: 0,
-		wg: wg,
 		bufferPool: bPool,
-		logger: logger,
+		logger:     logger,
 	}
 }
 
@@ -63,28 +56,24 @@ func (d *DetectorBuffer) UpdateVictimEpoch(v *Victim) {
 	d.buffer[string(v.key)] = v
 }
 
+// ClockPageEviction runs one round of the clock algorithm. It is called every
+// three seconds by the goroutine of the singular update queue, the only one that
+// accesses the buffer.
 func (d *DetectorBuffer) ClockPageEviction() {
-	d.logger.ReportInfo("Clock Algorithm ON")
-	for {
-		time.Sleep(3 * time.Second)
-
-		// if the buffer is empty do nothing
-		if d.bufferSize == 0 {
-			continue
-		}
-
-		d.wg.Add(1)
-
-		// loop over the buffer
-		for _, victim := range d.buffer {
-			if victim.epoch {
-				victim.epoch = false
-			} else {
-				// if the page is false then i can remove it
-				//d.commApi.EvictPage(victim.pageID, victim.key)
-				d.bufferPool.EvictPage(victim.pageID, victim.key)
-			}
-		}
-		d.wg.Done()
+	// if the buffer is empty do nothing
+	if d.bufferSize == 0 {
+		return
 	}
+
+	// loop over the buffer
+	for key, victim := range d.buffer {
+		if victim.epoch {
+			victim.epoch = false
+		} else {
+			// if the page is false then i can remove it
+			d.bufferPool.EvictPage(victim.pageID, victim.key)
+			delete(d.buffer, key)
+		}
+	}
+	d.bufferSize = len(d.buffer)
 }

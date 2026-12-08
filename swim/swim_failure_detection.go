@@ -27,16 +27,13 @@
 package swim
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"knucklesdb/wal"
 	"math/rand"
 	"net"
-	"os"
 	"strconv"
-	"syscall"
 	"time"
 	_"sync"
 )
@@ -94,39 +91,32 @@ func (s *SWIMFailureDetector) sendPing(nodeHost string, nodeListenPort int) {
 	var faultDetected bool = false
 
 	joined := net.JoinHostPort(nodeHost, strconv.Itoa(nodeListenPort))
-	ctx := context.Background()
-	ctx, cancel := context.WithTimeout(ctx, s.timeoutTime)
-	defer cancel()
+	conn, err := net.DialTimeout("tcp", joined, s.timeoutTime)
 
-	conn, err := net.Dial("tcp", joined)
-
+	// the node can't be reached (connection refused, dial timeout, ...)
 	if err != nil {
 		s.errLogger.ReportError(err)
-		if opErr, ok := err.(*net.OpError); ok {
-			if sysErr, okErr := opErr.Err.(*os.SyscallError); okErr {
-				if sysErr.Err == syscall.ECONNREFUSED {
-					s.logger.ReportInfo(fmt.Sprintf("%s - %s is SUSPICIOUS", nodeHost, strconv.Itoa(nodeListenPort)))
-					s.changeNodeState(nodeHost, strconv.Itoa(nodeListenPort), STATUS_SUSPICIOUS)
-					go s.piggyBack(joined)
-					s.logger.ReportInfo("Sending Help Request to K Nodes")
-					return
-				}
-			}
-		}
+		s.logger.ReportInfo(fmt.Sprintf("%s - %s is SUSPICIOUS", nodeHost, strconv.Itoa(nodeListenPort)))
+		s.changeNodeState(nodeHost, strconv.Itoa(nodeListenPort), STATUS_SUSPICIOUS)
+		go s.piggyBack(joined)
+		s.logger.ReportInfo("Sending Help Request to K Nodes")
+		return
 	}
+
+	// the write and the read of the ack must complete within the timeout
+	conn.SetDeadline(time.Now().Add(s.timeoutTime))
 
 	jsonValue, _ := s.marshaler.MarshalPing()
 	conn.Write(jsonValue)
 
 	replyData := make([]byte, 2040)
 
-	select {
-	// timeout occured
-	case <-ctx.Done():
+	count, err := conn.Read(replyData)
+	if err != nil {
+		// timeout occured
 		s.changeNodeState(nodeHost, strconv.Itoa(nodeListenPort), STATUS_SUSPICIOUS)
 		faultDetected = true
-	default:
-		count, _ := conn.Read(replyData)
+	} else {
 		json.Unmarshal(replyData[:count], &s.swimMessageAck)
 	}
 
@@ -148,19 +138,30 @@ func (s *SWIMFailureDetector) sendPing(nodeHost string, nodeListenPort int) {
 *	@param target address and listen port
  */
 func (s *SWIMFailureDetector) piggyBack(targetInfo string) {
+	// the K helper nodes are chosen among the whole membership list, the target excluded
+	var helperCandidates []*Node = make([]*Node, 0)
 
-	if len(s.nodesList.clusterMetadata) < s.kHelperNodes {
+	s.nodesList.mutex.RLock()
+	for _, node := range s.nodesList.clusterMetadata {
+		if net.JoinHostPort(node.nodeAddress, strconv.Itoa(node.nodeListenPort)) != targetInfo {
+			helperCandidates = append(helperCandidates, node)
+		}
+	}
+	s.nodesList.mutex.RUnlock()
+
+	if len(helperCandidates) < s.kHelperNodes {
 		s.errLogger.ReportError(errors.New("Not enough K elements"))
 	} else {
 
 		var helperResponses []int = make([]int, 0)
 		var eliminationCondition bool = true
 
-		for i := 0; i < s.kHelperNodes; i++ {
-			randomKHelperNode := rand.Intn(s.kHelperNodes)
+		// random order of the candidates: every helper node is selected at most once
+		randomOrder := rand.Perm(len(helperCandidates))
 
+		for i := 0; i < s.kHelperNodes; i++ {
 			// select the K node
-			helperNode := s.nodesList.clusterMetadata[randomKHelperNode]
+			helperNode := helperCandidates[randomOrder[i]]
 
 			piggy := s.pingPiggyBack()
 
@@ -203,31 +204,29 @@ func (s *SWIMFailureDetector) pingPiggyBack() func(string, int, string) int {
 	return func(parentIP string, parentPort int, targetNode string) int {
 		var piggyBackHelperNodeAck AckMessage
 
-		ctx, cancel := context.WithTimeout(context.Background(), s.timeoutTime)
-		defer cancel()
-
 		castedPort := strconv.Itoa(parentPort)
 
-		conn, err := net.Dial("tcp", net.JoinHostPort(parentIP, castedPort))
+		conn, err := net.DialTimeout("tcp", net.JoinHostPort(parentIP, castedPort), s.timeoutTime)
 		if err != nil {
 			s.errLogger.ReportError(err)
 			return 0
 		}
 		defer conn.Close()
 
-		jsonValue, _ := s.marshaler.MarshalPiggyBack(net.JoinHostPort(parentIP, string(parentPort)), targetNode)
+		// the write and the read of the ack must complete within the timeout
+		conn.SetDeadline(time.Now().Add(s.timeoutTime))
+
+		jsonValue, _ := s.marshaler.MarshalPiggyBack(net.JoinHostPort(parentIP, strconv.Itoa(parentPort)), targetNode)
 		conn.Write(jsonValue)
 		reply := make([]byte, 2040)
 
-		select {
-		case <-ctx.Done():
+		count, err := conn.Read(reply)
+		if err != nil {
 			// 0 mark the target node as not reachable due to
 			// the timeout of the helper node.
 			return 0
-		default:
-			count, _ := conn.Read(reply)
-			json.Unmarshal(reply[:count], &piggyBackHelperNodeAck)
 		}
+		json.Unmarshal(reply[:count], &piggyBackHelperNodeAck)
 
 		return piggyBackHelperNodeAck.AckContent
 	}
@@ -235,6 +234,9 @@ func (s *SWIMFailureDetector) pingPiggyBack() func(string, int, string) int {
 
 func (s *SWIMFailureDetector) changeNodeState(nodeHost, nodePort string, nodeUpdatedStatus int) {
 	castedPort, _ := strconv.Atoi(nodePort)
+
+	s.nodesList.mutex.Lock()
+	defer s.nodesList.mutex.Unlock()
 
 	// search and get the node
 	for _, node := range s.nodesList.clusterMetadata {
@@ -252,13 +254,21 @@ func (s *SWIMFailureDetector) ClusterFailureDetection() {
 	for {
 		time.Sleep(s.swimSchedule)
 
+		// copy the nodes to ping: the list is not locked during the pings
+		var nodesToPing []*Node = make([]*Node, 0)
+
+		s.nodesList.mutex.RLock()
 		for _, node := range s.nodesList.clusterMetadata {
 			if node != nil {
 				if node.nodeStatus != STATUS_REMOVED {
-					s.sendPing(node.nodeAddress, node.nodeListenPort)
+					nodesToPing = append(nodesToPing, node)
 				}
 			}
+		}
+		s.nodesList.mutex.RUnlock()
 
+		for _, node := range nodesToPing {
+			s.sendPing(node.nodeAddress, node.nodeListenPort)
 		}
 	}
 }

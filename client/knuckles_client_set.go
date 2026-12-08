@@ -18,6 +18,7 @@
 package client
 
 import (
+	"bytes"
 	"net"
 	"time"
 	"fmt"
@@ -54,6 +55,10 @@ func (c *ClientSet) Set(key, value []byte) error {
 		return errors.New("The Value is Empty!")
 	}
 
+	if err := CheckEntry(key, value); err != nil {
+		return err
+	}
+
 	fmt.Printf("Writing: Key -> %s Value -> %s \n", string(key), string(value))
 
 	jsonValue, _ := json.Marshal(map[string]any{
@@ -80,7 +85,6 @@ func (c *ClientSet) Set(key, value []byte) error {
 
 		c.conn.Close()
 	}
-	return nil
 }
 
 func (c *ClientSet) IsEmpty(bytesToCheck []byte) bool {
@@ -93,4 +97,22 @@ func (c *ClientSet) IsEmpty(bytesToCheck []byte) bool {
 		}
 	}
 	return resultToReturn
+}
+
+// the store keeps a pair as key@value inside a single bucket of 2024 bytes.
+const MAX_ENTRY_SIZE int = 2024 - 1
+
+// CheckEntry verifies that the pair fits in a bucket of the store:
+// the '@' character is the separator between the key and the value,
+// so it can't be used inside them.
+func CheckEntry(key, value []byte) error {
+	if bytes.IndexByte(key, '@') >= 0 || bytes.IndexByte(value, '@') >= 0 {
+		return errors.New("The Key and the Value can't contain the '@' character!")
+	}
+
+	if len(key)+len(value) > MAX_ENTRY_SIZE {
+		return errors.New("The Key and the Value are too long!")
+	}
+
+	return nil
 }

@@ -11,9 +11,7 @@
 *   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 *   See the License for the specific language governing permissions and
 *   limitations under the License.
-*/
-
-
+ */
 
 /**
 * This file contains the implementation of the Singular Update Queue pattern,
@@ -24,6 +22,10 @@
  */
 
 package store
+
+import (
+	"time"
+)
 
 type SingularUpdateQueue struct {
 	updateQueue    chan *Victim
@@ -49,13 +51,15 @@ func (s *SingularUpdateQueue) AddVictimPage(page *Victim) {
 /**
 *
 * @brief This method implements the core of the goroutine that will read data from the buffer
-*  and update the shared resource.
+*  and update the shared resource. Every three seconds the same goroutine runs a round
+*  of the clock algorithm, so the buffer is never accessed concurrently.
 *
  */
 func (s *SingularUpdateQueue) UpdateQueueReader() {
+	s.detectorBuffer.logger.ReportInfo("Clock Algorithm ON")
+	ticker := time.NewTicker(3 * time.Second)
+
 	for {
-		// wait until the replacement algorithm is done
-		s.detectorBuffer.wg.Wait()
 		select {
 		case victim := <-s.updateQueue:
 			ok := s.detectorBuffer.SearchPage(victim)
@@ -64,6 +68,8 @@ func (s *SingularUpdateQueue) UpdateQueueReader() {
 			} else {
 				s.detectorBuffer.AddToDetectorBuffer(victim)
 			}
+		case <-ticker.C:
+			s.detectorBuffer.ClockPageEviction()
 		}
 	}
 }

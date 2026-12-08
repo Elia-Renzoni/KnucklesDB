@@ -22,7 +22,7 @@ import (
 )
 
 func WriteWALTest(t *testing.T) {
-	logger := wal.NewWAL()
+	logger := wal.NewWAL(wal.NewErrorsLogger())
 
 	logger.WriteWAL(wal.NewWALEntry(3428282828, []byte("Set"), []byte("/foo"), []byte("value")))
 

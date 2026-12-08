@@ -25,6 +25,7 @@ import (
 	"knucklesdb/vvector"
 	"knucklesdb/wal"
 	"net"
+	"os"
 	"strconv"
 	"sync"
 	"time"
@@ -37,7 +38,6 @@ type Replica struct {
 	host, port           string
 	kMap                 *store.KnucklesMap
 	protocolMessages     SwimProtocolMessages
-	versionVectorMessage consensus.PipelinedMessage
 	timeoutTime          time.Duration
 	swimMarshaler        *swim.ProtocolMarshaer
 	clusterJoiner        *swim.ClusterManager
@@ -87,7 +87,9 @@ func NewReplica(host, port string, uuid id.UUID, dbMap *store.KnucklesMap, timeo
 func (r *Replica) Start() {
 	ln, err := net.Listen("tcp", net.JoinHostPort(r.host, r.port))
 	if err != nil {
+		// without a listener the replica can't work
 		r.logger.ReportError(err)
+		os.Exit(1)
 	}
 
 	r.infoLogger.ReportInfo("Server Listening")
@@ -100,6 +102,7 @@ func (r *Replica) Start() {
 
 		if err != nil {
 			r.logger.ReportError(err)
+			continue
 		}
 
 		r.serveRequest(conn)
@@ -204,10 +207,7 @@ func (r *Replica) HandlePiggyBackSWIMMessage(conn net.Conn, buffer []byte, buffe
 		r.logger.ReportError(err)
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), r.timeoutTime)
-	defer cancel()
-
-	connHelper, err := net.Dial("tcp", r.protocolMessages.PiggyBackMsg.TargetNode)
+	connHelper, err := net.DialTimeout("tcp", r.protocolMessages.PiggyBackMsg.TargetNode, r.timeoutTime)
 
 	if err != nil {
 		r.logger.ReportError(err)
@@ -217,6 +217,9 @@ func (r *Replica) HandlePiggyBackSWIMMessage(conn net.Conn, buffer []byte, buffe
 	}
 	defer connHelper.Close()
 
+	// the ping to the target and its ack must complete within the timeout
+	connHelper.SetDeadline(time.Now().Add(r.timeoutTime))
+
 	jsonEncodedPing, err := r.swimMarshaler.MarshalPing()
 	if err != nil {
 		r.logger.ReportError(err)
@@ -224,13 +227,14 @@ func (r *Replica) HandlePiggyBackSWIMMessage(conn net.Conn, buffer []byte, buffe
 
 	connHelper.Write(jsonEncodedPing)
 
-	select {
-	// f the piggyback transmission to the target node times out,
-	// I must send a message to the parent node containing a negative acknowledgment (ACK) with a value of 0.
-	case <-ctx.Done():
+	// wait for the ack of the target node
+	targetReply := make([]byte, 2040)
+	if _, err := connHelper.Read(targetReply); err != nil {
+		// f the piggyback transmission to the target node times out,
+		// I must send a message to the parent node containing a negative acknowledgment (ACK) with a value of 0.
 		jsonValueNeg, _ := r.swimMarshaler.MarshalAckMessage(0)
 		conn.Write(jsonValueNeg)
-	default:
+	} else {
 		jsonValuePos, _ := r.swimMarshaler.MarshalAckMessage(1)
 		conn.Write(jsonValuePos)
 	}
@@ -278,7 +282,7 @@ func (r *Replica) HandleSWIMMembershipList(conn net.Conn, buffer []byte, bufferL
 
 		fmt.Printf("Sender Address -----> %s \n", r.protocolMessages.SpreadedList.SenderAddr)
 		if result := r.clusterJoiner.CheckIfFanoutIsPossible(r.protocolMessages.SpreadedList.SenderAddr, net.JoinHostPort(r.host, r.port)); result {
-			r.infoLogger.ReportInfo("FANOUT possiible")
+			r.infoLogger.ReportInfo("FANOUT possible")
 			fanoutList = r.clusterJoiner.SetFanoutList()
 			for r.checkFanoutList(r.protocolMessages.SpreadedList.SenderAddr, fanoutList) {
 				fanoutList = r.clusterJoiner.SetFanoutList()
@@ -295,7 +299,7 @@ func (r *Replica) HandleSWIMMembershipList(conn net.Conn, buffer []byte, bufferL
 
 			go r.swimGossip.SpreadMembershipList(decodedMembershipList, fanoutList, seed)
 		} else {
-			r.infoLogger.ReportInfo("Non è possibile fare il FANOUT")
+			r.infoLogger.ReportInfo("FANOUT not possible")
 		}
 
 		jsonAck, _ := r.swimMarshaler.MarshalAckMessage(1)
@@ -341,66 +345,66 @@ func (r *Replica) handleJoinMembershipMessage(conn net.Conn, buffer []byte, buff
 func (r *Replica) handleConsensusAgreementMessage(conn net.Conn, messageBuffer []byte, messageBufferLength int) {
 	defer conn.Close()
 
+	// local copy: the goroutine below reads it after the next message arrives
+	var versionVectorMessage consensus.PipelinedMessage
+
 	r.infoLogger.ReportInfo("Consensus Message Arrived")
 
 	// unmarshal the message received by peers via gossip.
-	if err := json.Unmarshal(messageBuffer[:messageBufferLength], &r.versionVectorMessage); err != nil {
+	if err := json.Unmarshal(messageBuffer[:messageBufferLength], &versionVectorMessage); err != nil {
 		r.logger.ReportError(err)
 	}
 
 
-	r.infoLogger.ReportInfo(r.versionVectorMessage.RemoteAddr)
+	r.infoLogger.ReportInfo(versionVectorMessage.RemoteAddr)
 
 	ackMessage, _ := r.swimMarshaler.MarshalAckMessage(1)
 
-	if ok, clock := r.gossipConsensus.SearchReplica(r.versionVectorMessage.ReplicaUUID); !ok {
-		// if the replica is not present in the termination hash map is considered a new message from the
-		// replica.
-		r.gossipConsensus.AddReplicaInTerminationMap(r.versionVectorMessage.ReplicaUUID, r.versionVectorMessage.LogicalClock)
-		r.gossipConsensus.PipelinedLLW(r.versionVectorMessage.Pipeline)
-		r.performLLW(r.versionVectorMessage.Pipeline)
-	} else {
-		// new message from nodes
-		if clock < r.versionVectorMessage.LogicalClock {
-			r.infoLogger.ReportInfo("New Message From Replica Arrived")
-			// process the message
-			// and then forward the message
-			r.gossipConsensus.AddReplicaInTerminationMap(r.versionVectorMessage.ReplicaUUID, r.versionVectorMessage.LogicalClock)
-			// performing a LLW between the received pipeline of messages
-			r.gossipConsensus.PipelinedLLW(r.versionVectorMessage.Pipeline)
+	ok, clock := r.gossipConsensus.SearchReplica(versionVectorMessage.ReplicaUUID)
 
-			// perfoming a LLW between the received pipeline and the memory content.
-			r.performLLW(r.versionVectorMessage.Pipeline)
+	// new message from nodes: the first one from the replica (not present in the
+	// termination hash map) or one with a more recent clock
+	if !ok || clock < versionVectorMessage.LogicalClock {
+		r.infoLogger.ReportInfo("New Message From Replica Arrived")
+		// process the message
+		// and then forward the message
+		r.gossipConsensus.AddReplicaInTerminationMap(versionVectorMessage.ReplicaUUID, versionVectorMessage.LogicalClock)
+		// performing a LLW between the received pipeline of messages
+		versionVectorMessage.Pipeline = r.gossipConsensus.PipelinedLLW(versionVectorMessage.Pipeline)
 
-			// start a new gossip round
-			go func() {
-				var fanoutList []string
+		// perfoming a LLW between the received pipeline and the memory content.
+		r.performLLW(versionVectorMessage.Pipeline)
 
-				_, cancel := context.WithCancel(context.Background())
-				defer cancel()
+		// start a new gossip round
+		go func() {
+			var fanoutList []string
 
-				if r.clusterJoiner.GetClusterLen() == 2 {
-					return
-				}
+			_, cancel := context.WithCancel(context.Background())
+			defer cancel()
 
+			if r.clusterJoiner.GetClusterLen() == 2 {
+				return
+			}
+
+			fanoutList = r.clusterJoiner.SetFanoutList()
+			for r.checkFanoutList(versionVectorMessage.RemoteAddr, fanoutList) {
 				fanoutList = r.clusterJoiner.SetFanoutList()
-				for r.checkFanoutList(r.versionVectorMessage.RemoteAddr, fanoutList) {
-					fanoutList = r.clusterJoiner.SetFanoutList()
-				}
+			}
 
-				for nodeIndex := range fanoutList {
-					r.gossipConsensus.Send(fanoutList[nodeIndex], messageBuffer[:messageBufferLength])
-				}
-			}()
-		} else {
-			r.infoLogger.ReportInfo("Ignoring Message from Replica")
-		}
-		conn.Write(ackMessage)
+			for nodeIndex := range fanoutList {
+				r.gossipConsensus.Send(fanoutList[nodeIndex], messageBuffer[:messageBufferLength])
+			}
+		}()
+	} else {
+		r.infoLogger.ReportInfo("Ignoring Message from Replica")
 	}
+
+	// the sender waits for the ack in every case, also for the first message
+	conn.Write(ackMessage)
 }
 
 func (r *Replica) performLLW(pipeline []vvector.VersionVectorMessage) {
-	fmt.Printf("Lunghezza Pipeline: %d", len(pipeline))
+	fmt.Printf("Pipeline Length: %d", len(pipeline))
 	for pipelineNodeIndex := range pipeline {
 		err, _, inMemoryVersion := r.kMap.Get(pipeline[pipelineNodeIndex].Key)
 		r.infoLogger.ReportInfo("Trying to Perform an LLW")

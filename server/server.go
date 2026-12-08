@@ -42,7 +42,6 @@ func main() {
 	replicaUUID := id.New()
 
 	var (
-		wg sync.WaitGroup
 		syncJoin = &sync.WaitGroup{}
 	)
 
@@ -77,7 +76,7 @@ func main() {
 	addressBind := store.NewAddressBinder()
 	hashAlgorithm := store.NewSpookyHash(1)
 
-	failureDetector := store.NewDetectorBuffer(bufferPool, wg, infoLogger)
+	failureDetector := store.NewDetectorBuffer(bufferPool, infoLogger)
 	updateQueue := store.NewSingularUpdateQueue(failureDetector)
 	recover := store.NewRecover(queueUpdateLogger, walLogger, infoLogger)
 	storeMap := store.NewKnucklesMap(bufferPool, addressBind, hashAlgorithm, updateQueue, recover, infectionBuffer)
@@ -99,7 +98,6 @@ func main() {
 	}
 
 	go swimFailureDetector.ClusterFailureDetection()
-	go failureDetector.ClockPageEviction()
 	go updateQueue.UpdateQueueReader()
 	go queueUpdateLogger.EntryReader()
 	go infectionBuffer.ReadInfectionToSpread()
