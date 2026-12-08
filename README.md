@@ -35,10 +35,78 @@ The WAL was implemented without global mutexes, as they can create bottlenecks a
 The recovery phase does not rely on distributed snapshots aimed at recovering a global view of the state. This is because KnucklesDB is an eventually consistent database, and it is therefore legitimate for the state to present inconsistencies upon reboot. This design choice simplifies the recovery phase, making it faster.
 
 ## How To Run
+The `Makefile` builds the server and runs one node or a whole cluster on localhost. Each node runs in its own folder under `.cluster/`, with its own log (`node.log`) and WAL (`wal.txt`). The seed node is `127.0.0.1:5050`, as configured in `server/join.yaml`.
+
+### Single Node
+In the first terminal, start the seed node in the foreground (Ctrl+C to stop it):
 ```
-go build server.go
+make run
 ```
 
+In a second terminal, write and read a key:
 ```
-./server -h=<IP Address> -p=<Port>
+make set KEY=foo VALUE=bar     # {"ack":"1"}
+make get KEY=foo               # {"ack":"bar"}
+make get KEY=nope              # {"ack":"Cache Miss"}
 ```
+
+A key that is not written again is evicted by the clock algorithm after about 3–6 seconds. To keep it alive, write it repeatedly with `make set-loop`, as the client does:
+```
+make set-loop KEY=foo VALUE=bar    # writes the key every second, Ctrl+C to stop
+```
+
+### Cluster
+Start 3 nodes in the background (`127.0.0.1:5050` is the seed, then `5051` and `5052`):
+```
+make cluster
+```
+
+Write to the seed repeatedly, and read the key from every node to see the replication:
+```
+make set-loop KEY=svc VALUE=10.0.0.1 EVERY=0.2
+make get-all KEY=svc
+# 127.0.0.1:5050 -> {"ack":"10.0.0.1"}
+# 127.0.0.1:5051 -> {"ack":"10.0.0.1"}
+# 127.0.0.1:5052 -> {"ack":"10.0.0.1"}
+```
+
+The replicas receive the key through the gossip, which starts once the seed has collected at least 5 writes and sends each batch to a random replica. A replica can therefore answer `Cache Miss` for a few seconds. A single `make set` is not enough to reach the replicas: use `make set-loop`.
+
+Follow a node, then stop the cluster:
+```
+tail -f .cluster/n5051/node.log
+make stop
+```
+
+### Commands
+| Command | Description |
+|---|---|
+| `make build` | Builds the server binary into `bin/knuckles`. |
+| `make run [PORT=5050]` | Runs one node in the foreground. With a port other than 5050, the node joins the seed. |
+| `make cluster [NODES=3]` | Runs `NODES` nodes in the background, from port 5050. |
+| `make stop` | Stops the nodes started by `make cluster`. |
+| `make set KEY=k VALUE=v [NODE=5050]` | Writes the key once on the node. |
+| `make set-loop KEY=k VALUE=v [NODE=5050] [EVERY=1]` | Writes the key every `EVERY` seconds, as the client does, until Ctrl+C. |
+| `make get KEY=k [NODE=5050]` | Reads the key from the node. |
+| `make get-all KEY=k [NODES=3]` | Reads the key from every node of the cluster. It only reads: it does not trigger the replication. |
+| `make clean` | Stops the cluster and deletes `bin/` and `.cluster/` (logs and WAL files). |
+
+`set`, `set-loop` and `get` use `curl` in `telnet://` mode, which sends the JSON message over a plain TCP connection. Keys and values are sent in base64, because the server reads them as `[]byte`.
+
+### Without make
+From the `server` folder, which contains `join.yaml`:
+```
+go build -o knuckles .
+./knuckles -h 127.0.0.1 -p 5050
+```
+Use `-h 127.0.0.1` rather than the default `localhost`: the node recognises itself as the seed only if its address matches `seed_address` in `join.yaml`.
+
+## Testing
+```
+make test-short    # unit tests (version vectors, gossip, SWIM)
+make test          # unit tests and the end-to-end tests
+make e2e           # only the end-to-end tests, with output
+make test-race     # all the tests with the race detector
+```
+
+The end-to-end tests (`e2e/`) start a real cluster of 3 nodes inside the test process and check the membership, the replication, the convergence of the versions, the LLW and the failure detection. They take about 25 seconds and need the ports 5050–5052 to be free.

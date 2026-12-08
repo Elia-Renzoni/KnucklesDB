@@ -30,9 +30,9 @@ func NewDataVersioning() *DataVersioning {
 func (d *DataVersioning) CompareAndUpdateVersions(receivedVersion VersionVectorMessage, memorizedVersion int) {
 	switch {
 	case receivedVersion.Version > memorizedVersion:
-		d.Order = HAPPENS_BEFORE
-	case receivedVersion.Version < memorizedVersion:
 		d.Order = HAPPENS_AFTER
+	case receivedVersion.Version < memorizedVersion:
+		d.Order = HAPPENS_BEFORE
 	case receivedVersion.Version == memorizedVersion:
 		d.Order = HAPPENS_CONCURRENT
 	}

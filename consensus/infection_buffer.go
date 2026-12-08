@@ -11,10 +11,7 @@
 *   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 *   See the License for the specific language governing permissions and
 *   limitations under the License.
-*/
-
-
-
+ */
 
 package consensus
 
@@ -67,15 +64,6 @@ func (i *InfectionBuffer) addEntryToTheSlice(entry Entry) {
 	i.serializedEntriesToSpread = append(i.serializedEntriesToSpread, entryVersion)
 }
 
-func (i *InfectionBuffer) DeleteEntriesFromSlice() {
-	i.lock.Lock()
-	defer i.lock.Unlock()
-
-	for j := 0; j < i.getNIteraction(); j++ {
-		i.serializedEntriesToSpread = slices.Delete(i.serializedEntriesToSpread, j, j+1)
-	}
-}
-
 func (i *InfectionBuffer) getNIteraction() int {
 	if len(i.serializedEntriesToSpread) >= 5 {
 		return 5
@@ -84,9 +72,26 @@ func (i *InfectionBuffer) getNIteraction() int {
 	return len(i.serializedEntriesToSpread)
 }
 
+// Len returns the number of entries waiting to be spread.
+func (i *InfectionBuffer) Len() int {
+	i.lock.Lock()
+	defer i.lock.Unlock()
+
+	return len(i.serializedEntriesToSpread)
+}
+
 func (i *InfectionBuffer) GetFirstFiveEntries() []vvector.VersionVectorMessage {
 	i.lock.Lock()
 	defer i.lock.Unlock()
 
-	return i.serializedEntriesToSpread[:5]
+	n := i.getNIteraction()
+
+	// copy the entries: the slice is modified when they are deleted
+	entriesCopy := make([]vvector.VersionVectorMessage, n)
+	copy(entriesCopy, i.serializedEntriesToSpread[:n])
+
+	// delete the copied entries from the slice, under the same lock
+	i.serializedEntriesToSpread = slices.Delete(i.serializedEntriesToSpread, 0, n)
+
+	return entriesCopy
 }

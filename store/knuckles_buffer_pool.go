@@ -11,10 +11,7 @@
 *   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 *   See the License for the specific language governing permissions and
 *   limitations under the License.
-*/
-
-
-
+ */
 
 /**
 *	this file contains the mplementation of the buffer pool,
@@ -25,9 +22,9 @@
 
 package store
 
-
 import (
 	"errors"
+	"sync"
 )
 
 const (
@@ -36,6 +33,9 @@ const (
 
 type BufferPool struct {
 	pages [MAX_PAGES]*Page
+
+	// protects the allocation of the pages
+	mutex sync.RWMutex
 }
 
 func NewBufferPool() *BufferPool {
@@ -50,14 +50,15 @@ func NewBufferPool() *BufferPool {
 *   @param logical clock
  */
 func (b *BufferPool) WritePage(pageID int, key, value []byte, version int) {
+	b.mutex.Lock()
 	var page *Page = b.pages[pageID]
 	if page == nil {
 		page = Palloc(pageID)
-		page.AddPage(key, value, version)
 		b.pages[pageID] = page
-	} else {
-		page.AddPage(key, value, version)
 	}
+	b.mutex.Unlock()
+
+	page.AddPage(key, value, version)
 }
 
 /**
@@ -68,7 +69,9 @@ func (b *BufferPool) WritePage(pageID int, key, value []byte, version int) {
 *	@return value
  */
 func (b *BufferPool) ReadPage(pageID int, key []byte) (error, []byte, int) {
+	b.mutex.RLock()
 	var page *Page = b.pages[pageID]
+	b.mutex.RUnlock()
 
 	if page == nil {
 		return errors.New("Cache Miss"), nil, 0
@@ -85,10 +88,17 @@ func (b *BufferPool) ReadPage(pageID int, key []byte) (error, []byte, int) {
 *	@return result of the op.
  */
 func (b *BufferPool) EvictPage(pageID int, key []byte) bool {
+	b.mutex.RLock()
 	var (
 		page   *Page = b.pages[pageID]
 		result bool
 	)
+	b.mutex.RUnlock()
+
+	if page == nil {
+		return false
+	}
+
 	result = page.DeleteBucket(key)
 	return result
 }

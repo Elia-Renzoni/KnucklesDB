@@ -16,8 +16,13 @@
 
 package swim
 
+import "sync"
+
 type Cluster struct {
 	clusterMetadata []*Node
+
+	// the membership list is read and changed by several goroutines
+	mutex sync.RWMutex
 }
 
 func NewCluster() *Cluster {

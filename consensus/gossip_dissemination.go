@@ -37,7 +37,6 @@ import (
 	"knucklesdb/wal"
 	"math"
 	"net"
-	"slices"
 	"time"
 
 	id "github.com/google/uuid"
@@ -50,7 +49,6 @@ type Gossip struct {
 	infectionBuffer *InfectionBuffer
 	gossipContext   context.Context
 	gossipTimeout   time.Duration
-	ackMessage      swim.AckMessage
 	infoLogger      *wal.InfoLogger
 	errorLogger     *wal.ErrorsLogger
 	terminationMap  map[id.UUID]int
@@ -73,39 +71,37 @@ func NewGossip(replicaHost, replicaPort string, buffer *InfectionBuffer, uuid id
 }
 
 func (g *Gossip) Send(address string, gossipMessage []byte) {
-	ctx, cancel := context.WithTimeout(g.gossipContext, g.gossipTimeout)
-	defer cancel()
+	var ackMessage swim.AckMessage
 
-	conn, err := net.Dial("tcp", address)
+	conn, err := net.DialTimeout("tcp", address, g.gossipTimeout)
 	if err != nil {
 		g.errorLogger.ReportError(err)
 		return
 	}
 	defer conn.Close()
 
+	// the write and the read of the ack must complete within the timeout
+	conn.SetDeadline(time.Now().Add(g.gossipTimeout))
+
 	conn.Write(gossipMessage)
 
 	data := make([]byte, 2024)
 
-	select {
-	case <-ctx.Done():
+	count, err := conn.Read(data)
+	if err != nil {
 		g.errorLogger.ReportError(errors.New("Gossip Send Failed due to Context Timeout"))
-	default:
-		count, _ := conn.Read(data)
-		json.Unmarshal(data[:count], &g.ackMessage)
+		return
 	}
+	json.Unmarshal(data[:count], &ackMessage)
 }
 
 func (g *Gossip) PrepareBuffer() []vvector.VersionVectorMessage {
-	entries :=  g.infectionBuffer.GetFirstFiveEntries()
-
-	// delete the first five entries form the slice
-	g.infectionBuffer.DeleteEntriesFromSlice()
-	return entries
+	// get the first five entries, removed from the slice
+	return g.infectionBuffer.GetFirstFiveEntries()
 }
 
 func (g *Gossip) IsBufferEmpty() bool {
-	if len(g.infectionBuffer.serializedEntriesToSpread) >= 5 {
+	if g.infectionBuffer.Len() >= 5 {
 		return true
 	}
 	return false
@@ -155,24 +151,35 @@ func (g *Gossip) SearchReplica(uuid id.UUID) (bool, int) {
 *	keys the method perform a partial LLW between the Pipeline
 *	and then between the LLW winner and the memory content.
  */
-func (g *Gossip) PipelinedLLW(pipeline []vvector.VersionVectorMessage) {
+// PipelinedLLW performs an LLW inside the pipeline: for every key only the most
+// updated entry is kept, in its position. It returns the reduced pipeline.
+func (g *Gossip) PipelinedLLW(pipeline []vvector.VersionVectorMessage) []vvector.VersionVectorMessage {
+	var reducedPipeline []vvector.VersionVectorMessage
 
 	for pipelineNodeIndex := range pipeline {
+		isMostUpdated := true
+
 		for innerNodeIndex := range pipeline {
 			outerNodeKey := pipeline[pipelineNodeIndex].Key
 
-			if bytes.Equal(outerNodeKey, pipeline[innerNodeIndex].Key) {
+			if innerNodeIndex != pipelineNodeIndex && bytes.Equal(outerNodeKey, pipeline[innerNodeIndex].Key) {
 				// perform a local LLW operation between entries
 				outerNodeVersionVector := pipeline[pipelineNodeIndex].Version
 				innerNodeVersionVector := pipeline[innerNodeIndex].Version
 
-				switch {
-				case outerNodeVersionVector > innerNodeVersionVector:
-					pipeline = slices.Delete(pipeline, innerNodeIndex, innerNodeIndex)
-				case innerNodeVersionVector > outerNodeVersionVector:
-					pipeline = slices.Delete(pipeline, pipelineNodeIndex, pipelineNodeIndex)
+				// the outer entry is discarded if the same key has a more updated entry
+				// (with the same version, only the last entry of the key is kept)
+				if innerNodeVersionVector > outerNodeVersionVector ||
+					(innerNodeVersionVector == outerNodeVersionVector && innerNodeIndex > pipelineNodeIndex) {
+					isMostUpdated = false
 				}
 			}
 		}
+
+		if isMostUpdated {
+			reducedPipeline = append(reducedPipeline, pipeline[pipelineNodeIndex])
+		}
 	}
+
+	return reducedPipeline
 }

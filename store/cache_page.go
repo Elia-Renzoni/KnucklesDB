@@ -11,9 +11,7 @@
 *   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 *   See the License for the specific language governing permissions and
 *   limitations under the License.
-*/
-
-
+ */
 
 /**
 * This file contains the Bucket data structure
@@ -132,6 +130,15 @@ func (p *Page) AddPage(key, value []byte, version int) {
 			}
 		}
 	} else {
+		// a key received from another replica keeps the version of the sender;
+		// a key written by a client starts from 1, so that a stored version is
+		// never 0 (INCREMENT_VERSION) and can't be mistaken for a local write.
+		if version == INCREMENT_VERSION {
+			node.nodeVersionVector = 1
+		} else {
+			node.nodeVersionVector = version
+		}
+
 		if p.collisionList.head == nil {
 			p.collisionList.head = node
 		} else {
@@ -152,17 +159,19 @@ func (p *Page) AddPage(key, value []byte, version int) {
 *	@return value to return <key, value>
 **/
 func (p *Page) ReadValueFromBucket(key []byte) (error, []byte, int) {
-	var (
-		node *CollisionBufferNode = p.collisionList.head
-	)
-
 	p.mutex.Lock()
 	defer p.mutex.Unlock()
+
+	// read the head under the lock: the eviction can change it
+	var node *CollisionBufferNode = p.collisionList.head
 
 	for node != nil {
 		nodeBucketData := node.bucketNode.bucketData
 		if result := bytes.Contains(nodeBucketData[:], key); result {
 			_, valueToRetrieve, _ := bytes.Cut(nodeBucketData[:], []byte("@"))
+
+			// the bucket is a fixed array: remove the unused bytes after the value
+			valueToRetrieve = bytes.TrimRight(valueToRetrieve, "\x00")
 			return nil, valueToRetrieve, node.nodeVersionVector
 		}
 		node = node.next
@@ -177,13 +186,14 @@ func (p *Page) ReadValueFromBucket(key []byte) (error, []byte, int) {
 *   @return result of the operation
 **/
 func (p *Page) DeleteBucket(key []byte) bool {
+	p.mutex.Lock()
+	defer p.mutex.Unlock()
+
+	// read the head under the lock: the eviction can change it
 	var (
 		node         *CollisionBufferNode = p.collisionList.head
 		previousNode *CollisionBufferNode
 	)
-
-	p.mutex.Lock()
-	defer p.mutex.Unlock()
 
 	for node != nil {
 		nodeBucketData := node.bucketNode.bucketData

@@ -39,7 +39,6 @@ const (
 )
 
 type Dissemination struct {
-	conn                      net.Conn
 	replicaHost, replicaPort string
 	logger                    *wal.InfoLogger
 	errorLogger               *wal.ErrorsLogger
@@ -47,7 +46,6 @@ type Dissemination struct {
 	timeoutTime               time.Duration
 	cluster                   *Cluster
 	marshaler                 *ProtocolMarshaer
-	ack                       AckMessage
 	gossipQuorum              int
 	gossipQuorumSpreadingList int
 }
@@ -92,9 +90,9 @@ func (d *Dissemination) TransformMembershipList(cluster MembershipListMessage) [
 	}
 
 
-	fmt.Println("Lista di Nodi che mi arrivano!!!!")
+	fmt.Println("List of Nodes Received!!!!")
 	for _, node := range clusterNodes {
-		fmt.Println("%s - %d - %d", node.nodeAddress, node.nodeListenPort, node.nodeStatus)
+		fmt.Printf("%s - %d - %d\n", node.nodeAddress, node.nodeListenPort, node.nodeStatus)
 	}
 
 	return clusterNodes
@@ -104,6 +102,9 @@ func (d *Dissemination) IsMembershipListDifferent(receivedMembershipList []*Node
 	var (
 		different bool = false
 	)
+
+	d.cluster.mutex.RLock()
+	defer d.cluster.mutex.RUnlock()
 
 	for _, receivedReplica := range receivedMembershipList {
 		castedPort := strconv.Itoa(receivedReplica.nodeListenPort)
@@ -117,6 +118,7 @@ func (d *Dissemination) IsMembershipListDifferent(receivedMembershipList []*Node
 	return different
 }
 
+// the caller must hold the cluster lock
 func (d *Dissemination) compareReplica(receivedReplica string) bool {
 	for _, replicaInCluster := range d.cluster.clusterMetadata {
 		castedPort := strconv.Itoa(replicaInCluster.nodeListenPort)
@@ -135,6 +137,9 @@ func (d *Dissemination) IsUpdateDifferent(update *Node) bool {
 		different bool = false
 	)
 
+	d.cluster.mutex.RLock()
+	defer d.cluster.mutex.RUnlock()
+
 	for _, node := range d.cluster.clusterMetadata {
 		if node.nodeAddress == update.nodeAddress {
 			if node.nodeListenPort == update.nodeListenPort {
@@ -149,6 +154,9 @@ func (d *Dissemination) IsUpdateDifferent(update *Node) bool {
 }
 
 func (d *Dissemination) MergeMembershipList(clusterMetadata []*Node) {
+	d.cluster.mutex.Lock()
+	defer d.cluster.mutex.Unlock()
+
 	var differencies, length = d.getDifferencies(clusterMetadata)
 
 	if length != 0 {
@@ -164,16 +172,18 @@ func (d *Dissemination) MergeMembershipList(clusterMetadata []*Node) {
 }
 
 func (d *Dissemination) MergeUpdates(update *Node) {
+	d.cluster.mutex.Lock()
+	defer d.cluster.mutex.Unlock()
+
 	for _, node := range d.cluster.clusterMetadata {
-		switch {
-		case node.nodeAddress == update.nodeAddress:
-			fallthrough
-		case node.nodeListenPort == update.nodeListenPort:
+		// a node is identified by both the address and the port
+		if node.nodeAddress == update.nodeAddress && node.nodeListenPort == update.nodeListenPort {
 			node.nodeStatus = update.nodeStatus
 		}
 	}
 }
 
+// the caller must hold the cluster lock
 func (d *Dissemination) getDifferencies(receivedClusterMembers []*Node) ([]*Node, int) {
 	var (
 		diffSlice []*Node = make([]*Node, 0)
@@ -201,44 +211,44 @@ func (d *Dissemination) SpreadMembershipListUpdates(fanoutList []string, updateT
 }
 
 func (d *Dissemination) send(nodeAddress string, gossipMessage []byte, operation int) {
-	ctx, cancel := context.WithTimeout(d.gossipGlobalContext, d.timeoutTime)
-	defer cancel()
-
 	var (
 		err error
+		ack AckMessage
 	)
 
-	d.conn, err = net.Dial("tcp", nodeAddress)
+	conn, err := net.DialTimeout("tcp", nodeAddress, d.timeoutTime)
 	if err != nil {
 		d.errorLogger.ReportError(err)
 		return
 	}
-	defer d.conn.Close()
+	defer conn.Close()
 
-	d.conn.Write(gossipMessage)
+	// the write and the read of the ack must complete within the timeout
+	conn.SetDeadline(time.Now().Add(d.timeoutTime))
+
+	conn.Write(gossipMessage)
 
 	data := make([]byte, 2024)
 
-	select {
-	case <-ctx.Done():
+	count, err := conn.Read(data)
+	if err != nil {
 		d.errorLogger.ReportError(errors.New("Gossip Send Failed due to Context Timeout"))
-	default:
-		count, _ := d.conn.Read(data)
-		json.Unmarshal(data[:count], &d.ack)
+		return
+	}
+	json.Unmarshal(data[:count], &ack)
 
-		d.logger.ReportInfo("Ack Message Arrived from Neighbours")
+	d.logger.ReportInfo("Ack Message Arrived from Neighbours")
 
-		switch operation {
-		case SPREAD_MEMBERSHIP:
-			switch d.ack.AckContent {
-			case 1, 0:
-				d.gossipQuorumSpreadingList += 1
-			}
-		case SPREAD_UPDATES:
-			switch d.ack.AckContent {
-			case 1, 0:
-				d.gossipQuorum += 1
-			}
+	switch operation {
+	case SPREAD_MEMBERSHIP:
+		switch ack.AckContent {
+		case 1, 0:
+			d.gossipQuorumSpreadingList += 1
+		}
+	case SPREAD_UPDATES:
+		switch ack.AckContent {
+		case 1, 0:
+			d.gossipQuorum += 1
 		}
 	}
 }
@@ -260,11 +270,14 @@ func (d *Dissemination) marshalMembershipList(clusterData []*Node, seed bool) ([
 	}
 
 
+	// the nodes can be shared with the membership list
+	d.cluster.mutex.RLock()
 	for _, clusterNode := range clusterData {
 		port := strconv.Itoa(clusterNode.nodeListenPort)
 		n := MembershipEntry{NodeAddress: clusterNode.nodeAddress, NodeListenPort: port, NodeStatus: clusterNode.nodeStatus}
 		entries = append(entries, n)
 	}
+	d.cluster.mutex.RUnlock()
 
 	clusterMessage.MethodType = "membership"
 	clusterMessage.SenderAddr = net.JoinHostPort(d.replicaHost, d.replicaPort)

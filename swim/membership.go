@@ -23,7 +23,6 @@
 package swim
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"knucklesdb/wal"
@@ -74,27 +73,30 @@ func (c *ClusterManager) JoinRequest(host, port string) {
 
 	var ackResult AckMessage
 	c.seedInfo = c.getSeedNodeHostPort()
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
 	// by using an infinite loop we create a stubborn link
 	for {
-		conn, err := net.Dial("tcp", c.seedInfo)
+		conn, err := net.DialTimeout("tcp", c.seedInfo, 5*time.Second)
 		if err != nil {
+			// the seed is not reachable: retry later
 			c.logger.ReportError(err)
+			time.Sleep(1 * time.Second)
+			continue
 		}
+		conn.SetDeadline(time.Now().Add(5 * time.Second))
+
 		data, _ := c.marshaler.MarshalJoinMessage(host, port)
 		conn.Write(data)
 
 		reply := make([]byte, 2044)
 
-		select {
-		case <-ctx.Done():
-			conn.Close()
+		count, err := conn.Read(reply)
+		conn.Close()
+		if err != nil {
+			// no answer within the timeout: retry
+			c.logger.ReportError(err)
 			continue
-		default:
-			count, _ := conn.Read(reply)
-			json.Unmarshal(reply[:count], &ackResult)
 		}
+		json.Unmarshal(reply[:count], &ackResult)
 		break
 	}
 }
@@ -124,6 +126,8 @@ func (c *ClusterManager) getSeedNodeHostPort() string {
 **/
 func (c *ClusterManager) JoinCluster(address string, port int) {
 	n := NewNode(address, port, STATUS_ALIVE)
+
+	c.cluster.mutex.Lock()
 	// Idempotency is achieved through the loop above
 	for index, value := range c.cluster.clusterMetadata {
 		if value.nodeAddress == address && value.nodeListenPort == port {
@@ -133,9 +137,13 @@ func (c *ClusterManager) JoinCluster(address string, port int) {
 	}
 	c.cluster.clusterMetadata = append(c.cluster.clusterMetadata, n)
 
+	// copy of the list for the goroutine below: the list can change meanwhile
+	membershipList := slices.Clone(c.cluster.clusterMetadata)
+	c.cluster.mutex.Unlock()
+
 	fanoutNodeList := c.SetFanoutList()
 	fmt.Println(fanoutNodeList)
-	go c.gossipSpreader.SpreadMembershipList(c.cluster.clusterMetadata, fanoutNodeList, true)
+	go c.gossipSpreader.SpreadMembershipList(membershipList, fanoutNodeList, true)
 }
 
 func (c *ClusterManager) CheckIfFanoutIsPossible(senderAddr string, myAddr string) bool {
@@ -143,6 +151,9 @@ func (c *ClusterManager) CheckIfFanoutIsPossible(senderAddr string, myAddr strin
 		result  bool = true
 		counter int  = 0
 	)
+
+	c.cluster.mutex.RLock()
+	defer c.cluster.mutex.RUnlock()
 
 	for _, replica := range c.cluster.clusterMetadata {
 		castedPort := strconv.Itoa(replica.nodeListenPort)
@@ -164,6 +175,10 @@ func (c *ClusterManager) CheckIfFanoutIsPossible(senderAddr string, myAddr strin
 
 func (c *ClusterManager) DeleteNodeFromCluster(address, port string) {
 	castedPort, _ := strconv.Atoi(port)
+
+	c.cluster.mutex.Lock()
+	defer c.cluster.mutex.Unlock()
+
 	for index := range c.cluster.clusterMetadata {
 		if c.cluster.clusterMetadata[index].nodeAddress == address && c.cluster.clusterMetadata[index].nodeListenPort == castedPort {
 			c.cluster.clusterMetadata = slices.Delete(c.cluster.clusterMetadata, index, index+1)
@@ -204,6 +219,9 @@ func (c *ClusterManager) IsSeed(address string, port int) (bool, error) {
 		return false, err
 	}
 
+	// every node, the seed included, knows the address of the seed
+	c.seedInfo = net.JoinHostPort(seedNodeInfo.SeedNodeAddress, strconv.Itoa(seedNodeInfo.SeedNodeListenPort))
+
 	if seedNodeInfo.SeedNodeAddress == address && seedNodeInfo.SeedNodeListenPort == port {
 		return true, nil
 	}
@@ -212,6 +230,8 @@ func (c *ClusterManager) IsSeed(address string, port int) (bool, error) {
 }
 
 func (c *ClusterManager) SetFanout() (fanoutFactor int) {
+	c.cluster.mutex.RLock()
+	defer c.cluster.mutex.RUnlock()
 
 	if len(c.cluster.clusterMetadata) <= 7 {
 		fanoutFactor = 1
@@ -224,39 +244,28 @@ func (c *ClusterManager) SetFanout() (fanoutFactor int) {
 
 func (c *ClusterManager) SetFanoutList() []string {
 	var fanoutNodeList []string = make([]string, 0)
+	var fanout int = c.SetFanout()
 
-	for i := 0; i < c.SetFanout(); i++ {
-		var selectedNode = rand.Intn(len(c.cluster.clusterMetadata))
+	c.cluster.mutex.RLock()
+	defer c.cluster.mutex.RUnlock()
+
+	// random order of the nodes: every node is selected at most once,
+	// and an empty membership list gives an empty fanout list
+	randomOrder := rand.Perm(len(c.cluster.clusterMetadata))
+
+	for i := 0; i < fanout && i < len(randomOrder); i++ {
+		var selectedNode = randomOrder[i]
 		port := strconv.Itoa(c.cluster.clusterMetadata[selectedNode].nodeListenPort)
 		fanoutNodeList = append(fanoutNodeList, net.JoinHostPort(c.cluster.clusterMetadata[selectedNode].nodeAddress, port))
-	}
-
-	for indexNode := range fanoutNodeList {
-		if c.isRedundant(fanoutNodeList[indexNode], fanoutNodeList) {
-			fanoutNodeList = slices.Delete(fanoutNodeList, indexNode, indexNode)
-		}
 	}
 
 	return fanoutNodeList
 }
 
-func (c *ClusterManager) isRedundant(nodeToSearch string, fanoutNodeList []string) bool {
-	var redundancyCounter int
-
-	for _, node := range fanoutNodeList {
-		if node == nodeToSearch {
-			redundancyCounter += 1
-		}
-	}
-
-	if redundancyCounter >= 2 {
-		return true
-	}
-
-	return false
-}
-
 func (c *ClusterManager) ClusterLen() bool {
+	c.cluster.mutex.RLock()
+	defer c.cluster.mutex.RUnlock()
+
 	if len(c.cluster.clusterMetadata) > 0 {
 		return true
 	}
@@ -264,6 +273,9 @@ func (c *ClusterManager) ClusterLen() bool {
 }
 
 func (c *ClusterManager) GetClusterLen() int {
+	c.cluster.mutex.RLock()
+	defer c.cluster.mutex.RUnlock()
+
 	return len(c.cluster.clusterMetadata)
 } 
 

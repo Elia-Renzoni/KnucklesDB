@@ -49,6 +49,10 @@ func (c *ClientGet) Get(key []byte) (string, error){
 		return "", errors.New("The Key is Empty!")
 	}
 
+	if err := CheckEntry(key, nil); err != nil {
+		return "", err
+	}
+
 	jsonGetValue, marshalError := json.Marshal(map[string]any{
 		"type": "get",
 		"key": key,

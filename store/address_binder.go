@@ -11,8 +11,7 @@
 *   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 *   See the License for the specific language governing permissions and
 *   limitations under the License.
-*/
-
+ */
 
 /**
 *	This file contains the implementation of an hash translator.
@@ -25,7 +24,6 @@ package store
 const BUFFER_POOL_SIZE uint32 = 3000
 
 type AddressBinder struct {
-	bucketAddress uint32
 }
 
 func NewAddressBinder() *AddressBinder {
@@ -40,6 +38,5 @@ func NewAddressBinder() *AddressBinder {
 *   address is 712
  */
 func (a *AddressBinder) TranslateHash(hash uint32) uint32 {
-	a.bucketAddress = hash % BUFFER_POOL_SIZE
-	return a.bucketAddress
+	return hash % BUFFER_POOL_SIZE
 }
