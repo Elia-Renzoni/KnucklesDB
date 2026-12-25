@@ -11,7 +11,7 @@
 *   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 *   See the License for the specific language governing permissions and
 *   limitations under the License.
-*/
+ */
 
 package node
 
@@ -34,19 +34,19 @@ import (
 )
 
 type Replica struct {
-	replicaID            id.UUID
-	host, port           string
-	kMap                 *store.KnucklesMap
-	protocolMessages     SwimProtocolMessages
-	timeoutTime          time.Duration
-	swimMarshaler        *swim.ProtocolMarshaer
-	clusterJoiner        *swim.ClusterManager
-	logger               *wal.ErrorsLogger
-	infoLogger           *wal.InfoLogger
-	swimGossip           *swim.Dissemination
-	gossipConsensus      *consensus.Gossip
-	versionVectorUtils   *vvector.DataVersioning
-	syncronizer          *sync.WaitGroup
+	replicaID          id.UUID
+	host, port         string
+	kMap               *store.KnucklesMap
+	protocolMessages   SwimProtocolMessages
+	timeoutTime        time.Duration
+	swimMarshaler      *swim.ProtocolMarshaer
+	clusterJoiner      *swim.ClusterManager
+	logger             *wal.ErrorsLogger
+	infoLogger         *wal.InfoLogger
+	swimGossip         *swim.Dissemination
+	gossipConsensus    *consensus.Gossip
+	versionVectorUtils *vvector.DataVersioning
+	syncronizer        *sync.WaitGroup
 }
 
 type SwimProtocolMessages struct {
@@ -354,7 +354,6 @@ func (r *Replica) handleConsensusAgreementMessage(conn net.Conn, messageBuffer [
 	if err := json.Unmarshal(messageBuffer[:messageBufferLength], &versionVectorMessage); err != nil {
 		r.logger.ReportError(err)
 	}
-
 
 	r.infoLogger.ReportInfo(versionVectorMessage.RemoteAddr)
 
