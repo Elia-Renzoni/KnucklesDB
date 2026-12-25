@@ -11,25 +11,21 @@
 *   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 *   See the License for the specific language governing permissions and
 *   limitations under the License.
-*/
-
-
+ */
 
 package store_test
 
 import (
-	"testing"
+	_ "fmt"
 	"knucklesdb/store"
-	_"fmt"
+	"testing"
 )
-
 
 func TestReadPage(t *testing.T) {
 	var bPool = store.NewBufferPool()
 	bPool.WritePage(1902, []byte("/foo"), []byte("192.90.2.3"), 30)
 	bPool.WritePage(350, []byte("/bar"), []byte("192.69.34.2"), 45)
 	bPool.WritePage(350, []byte("/qux"), []byte("192.78.33.5"), 78)
-
 
 	err, value, _ := bPool.ReadPage(1902, []byte("/foo"))
 	t.Log(string(value))
@@ -42,7 +38,6 @@ func TestReadPage(t *testing.T) {
 	if err1 != nil {
 		t.Fail()
 	}
-
 
 	err2, value2, _ := bPool.ReadPage(2500, []byte("/foo"))
 	t.Log(string(value2))

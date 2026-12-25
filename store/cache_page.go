@@ -48,7 +48,7 @@ type Page struct {
 	collisionList *CollisionBuffer
 
 	// mutual ex.
-	mutex sync.Mutex
+	mutex sync.RWMutex
 }
 
 type Bucket struct {
@@ -106,13 +106,10 @@ func (p *Page) AddPage(key, value []byte, version int) {
 
 	b.bucketData = fillBucket(key, value)
 
-	// create the node
-	node = newCollisionBufferNode(b)
-
 	// check if the key-value pairs are already present in the in-memory data structure
 	cheatNode, ok := checkDuplicateKeys(p.collisionList.head, key)
 	if ok {
-		if checkValuesSimilarities(b.bucketData, cheatNode.bucketNode.bucketData) {
+		if checkValuesSimilarities(&b.bucketData, &cheatNode.bucketNode.bucketData) {
 			cheatNode.bucketNode.bucketData = b.bucketData
 
 			if version != INCREMENT_VERSION {
@@ -130,6 +127,9 @@ func (p *Page) AddPage(key, value []byte, version int) {
 			}
 		}
 	} else {
+		// create the node only for a new key
+		node = newCollisionBufferNode(b)
+
 		// a key received from another replica keeps the version of the sender;
 		// a key written by a client starts from 1, so that a stored version is
 		// never 0 (INCREMENT_VERSION) and can't be mistaken for a local write.
@@ -159,20 +159,26 @@ func (p *Page) AddPage(key, value []byte, version int) {
 *	@return value to return <key, value>
 **/
 func (p *Page) ReadValueFromBucket(key []byte) (error, []byte, int) {
-	p.mutex.Lock()
-	defer p.mutex.Unlock()
+	p.mutex.RLock()
+	defer p.mutex.RUnlock()
 
 	// read the head under the lock: the eviction can change it
 	var node *CollisionBufferNode = p.collisionList.head
 
 	for node != nil {
-		nodeBucketData := node.bucketNode.bucketData
+		nodeBucketData := &node.bucketNode.bucketData
 		if result := bytes.Contains(nodeBucketData[:], key); result {
 			_, valueToRetrieve, _ := bytes.Cut(nodeBucketData[:], []byte("@"))
 
-			// the bucket is a fixed array: remove the unused bytes after the value
-			valueToRetrieve = bytes.TrimRight(valueToRetrieve, "\x00")
-			return nil, valueToRetrieve, node.nodeVersionVector
+			// the bucket is a fixed array: the value ends at the first unused (zero) byte
+			if end := bytes.IndexByte(valueToRetrieve, 0); end >= 0 {
+				valueToRetrieve = valueToRetrieve[:end]
+			}
+
+			// copy only the value: the bucket can be overwritten after the unlock
+			value := make([]byte, len(valueToRetrieve))
+			copy(value, valueToRetrieve)
+			return nil, value, node.nodeVersionVector
 		}
 		node = node.next
 	}
@@ -196,7 +202,7 @@ func (p *Page) DeleteBucket(key []byte) bool {
 	)
 
 	for node != nil {
-		nodeBucketData := node.bucketNode.bucketData
+		nodeBucketData := &node.bucketNode.bucketData
 		if result := bytes.Contains(nodeBucketData[:], key); result {
 			if previousNode == nil {
 				p.collisionList.head = node.next
@@ -219,13 +225,10 @@ func (p *Page) DeleteBucket(key []byte) bool {
 *   @return filled bucket
  */
 func fillBucket(key, value []byte) (preBucket [PAGE_SIZE]byte) {
-	var buffer = bytes.Buffer{}
-
-	buffer.Write(key)
-	buffer.WriteRune(SEPARATOR)
-	buffer.Write(value)
-
-	copy(preBucket[:], buffer.Bytes())
+	// write directly into the bucket, no intermediate buffer
+	n := copy(preBucket[:], key)
+	n += copy(preBucket[n:], string(SEPARATOR))
+	copy(preBucket[n:], value)
 	return
 }
 
@@ -253,7 +256,7 @@ func checkDuplicateKeys(head *CollisionBufferNode, key []byte) (*CollisionBuffer
 	return nil, false
 }
 
-func checkValuesSimilarities(newPage, oldPage [PAGE_SIZE]byte) bool {
+func checkValuesSimilarities(newPage, oldPage *[PAGE_SIZE]byte) bool {
 	_, newPageValue, _ := bytes.Cut(newPage[:], []byte("@"))
 	_, oldPageValue, _ := bytes.Cut(oldPage[:], []byte("@"))
 

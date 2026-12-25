@@ -50,13 +50,22 @@ func NewBufferPool() *BufferPool {
 *   @param logical clock
  */
 func (b *BufferPool) WritePage(pageID int, key, value []byte, version int) {
-	b.mutex.Lock()
+	// fast path: the page already exists, a shared lock is enough
+	b.mutex.RLock()
 	var page *Page = b.pages[pageID]
+	b.mutex.RUnlock()
+
 	if page == nil {
-		page = Palloc(pageID)
-		b.pages[pageID] = page
+		b.mutex.Lock()
+		// check again: another writer may have allocated the page
+		// between the RUnlock and the Lock
+		page = b.pages[pageID]
+		if page == nil {
+			page = Palloc(pageID)
+			b.pages[pageID] = page
+		}
+		b.mutex.Unlock()
 	}
-	b.mutex.Unlock()
 
 	page.AddPage(key, value, version)
 }
