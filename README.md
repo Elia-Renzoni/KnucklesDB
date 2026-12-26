@@ -12,6 +12,7 @@ Through the paginator algorithm, it is possible for a single replica to manage n
 * KnucklesDB uses a WAL and does not store any items on disk.
 * KnucklesDB's crash recovery model is not based on full checkpointing, but rather on reading the WAL.
 * KnucklesDB cluster membership is based on the SWIM protocol.
+* KnucklesDB supports a custom TTL for each key.
 
 ## Eventual Consistency
 KnucklesDB is a distributed, eventually consistent database, meaning it supports the weakest data consistency model. It can therefore be considered a distributed AP system that, in the event of a network partition, allows update operations on the database state at the cost of returning stale reads. Eventual consistency is achieved through the use of the gossip protocol, which is naturally eventually consistent; additionally, KnucklesDB also utilizes version vectors to handle write-write conflicts.
@@ -22,9 +23,28 @@ KnucklesDB was designed and implemented with a leaderless architecture, meaning 
 Thanks to its architecture, KnucklesDB can be scaled horizontally with great ease and simplicity. This is particularly useful in unstructured P2P networks, where database failures could result in the loss of the entire network.
 
 ## Clock Algorithm
-KnucklesDB uses a paging algorithm that is an implementation of the clock algorithm with a second chance. This algorithm is scheduled every three seconds. In the first phase, it sets the flag related to each entry in memory to false. In the second phase, it checks the flags one last time—entries with a false flag will be removed from memory.
+KnucklesDB uses a paging algorithm that is an implementation of the clock algorithm with a second chance. By default, this algorithm is scheduled every three seconds; a key can also choose its own interval (see [Custom TTL](#custom-ttl)). In the first phase, it sets the flag related to each entry in memory to false. In the second phase, it checks the flags one last time—entries with a false flag will be removed from memory.
 
 This algorithm is particularly useful because it allows clients to set a heartbeat time that can be relatively high, such as four seconds.
+
+## Custom TTL
+Each key can choose how often the clock algorithm checks it. The interval, in seconds, is written in the key itself, between a `*` and a `/`:
+```
+<name>*<seconds>/<rest>
+```
+
+A key is evicted at the second check after its last write, so a TTL of `N` is written as `N+N`: the key is removed between `N` and `2N` seconds after the last write.
+
+| Key | TTL | Evicted after the last write |
+|---|---|---|
+| `orders` | 3+3 (default) | 3–6 seconds |
+| `orders*1/` | 1+1 | 1–2 seconds |
+| `orders*4/eu` | 4+4 | 4–8 seconds |
+
+* `<seconds>` must be an integer from 1 to 86400 (one day). Keys without a TTL, or with an invalid one (zero, negative, too large or not a number), use the default.
+* The TTL is part of the key: read it with the same full key used to write it. `orders*1/` and `orders*4/` are two different keys.
+
+A supervisor manages the TTLs. Each distinct TTL has its own worker, a goroutine that runs the clock algorithm at that interval, and keys with the same TTL share the same worker. Workers are created when a TTL is used for the first time, up to 250 including the default one. A worker that receives no writes for 60 seconds, or for three times its interval if longer, is stopped; it is created again when needed. The default worker is never stopped.
 
 ## WAL
 KnucklesDB uses a Write-Ahead Log (WAL) to achieve durability. Specifically, the WAL plays a vital role in reconstructing memory contents after a crash. The logger was designed with the assumption that set operations occur repeatedly at a predefined frequency of less than six seconds.
@@ -53,6 +73,12 @@ make get KEY=nope              # {"ack":"Cache Miss"}
 A key that is not written again is evicted by the clock algorithm after about 3–6 seconds. To keep it alive, write it repeatedly with `make set-loop`, as the client does:
 ```
 make set-loop KEY=foo VALUE=bar    # writes the key every second, Ctrl+C to stop
+```
+
+To use a [custom TTL](#custom-ttl), put it in the key. Quote the key, because `*` is a special character in the shell:
+```
+make set KEY='foo*4/' VALUE=bar    # evicted after about 4–8 seconds
+make get KEY='foo*4/'
 ```
 
 ### Cluster

@@ -106,6 +106,12 @@ func (k *KnucklesMap) Get(key []byte) (error, []byte, int) {
 	return err, value, version
 }
 
+// maxTTL is the highest custom TTL, in seconds (one day). It also keeps the
+// conversion to time.Duration from overflowing.
+const maxTTL = 86400
+
+// findTTL reads the TTL from a key like name*seconds/rest. It returns 0, the
+// default TTL, when the value is missing or not valid.
 func findTTL(key []byte) int {
 	_, rest, ok := bytes.Cut(key, []byte("*"))
 	if !ok {
@@ -118,5 +124,9 @@ func findTTL(key []byte) int {
 	}
 
 	ttl, _ := strconv.Atoi(string(val))
+	if ttl < 0 || ttl > maxTTL {
+		return 0
+	}
+
 	return ttl
 }
