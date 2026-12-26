@@ -1,0 +1,8 @@
+.git
+.cluster
+bin
+server/server
+Containerfile
+podman-compose.yml
+Makefile
+*.md

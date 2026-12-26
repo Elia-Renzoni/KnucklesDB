@@ -1,0 +1,64 @@
+# Cluster of KnucklesDB nodes, one per container: `make cluster [NODES=3]` starts the first NODES services.
+#
+# Host network: the seed address 127.0.0.1:5050 is hardcoded in the gossip, so all the nodes
+# must share the same loopback. For the same reason every node needs its own port.
+#
+# To allow more nodes, add a service and its volume, and raise MAX_NODES in the Makefile.
+name: knucklesdb
+
+x-node: &node
+  image: localhost/knucklesdb:latest
+  build:
+    context: .
+    dockerfile: Containerfile
+  network_mode: host
+
+x-replica: &replica
+  <<: *node
+  depends_on:
+    - knuckles-5050
+
+services:
+  # the seed
+  knuckles-5050:
+    <<: *node
+    container_name: knuckles-5050
+    command: ["-h", "127.0.0.1", "-p", "5050"]
+    volumes: ["wal-5050:/data"]
+
+  knuckles-5051:
+    <<: *replica
+    container_name: knuckles-5051
+    command: ["-h", "127.0.0.1", "-p", "5051"]
+    volumes: ["wal-5051:/data"]
+
+  knuckles-5052:
+    <<: *replica
+    container_name: knuckles-5052
+    command: ["-h", "127.0.0.1", "-p", "5052"]
+    volumes: ["wal-5052:/data"]
+
+  knuckles-5053:
+    <<: *replica
+    container_name: knuckles-5053
+    command: ["-h", "127.0.0.1", "-p", "5053"]
+    volumes: ["wal-5053:/data"]
+
+  knuckles-5054:
+    <<: *replica
+    container_name: knuckles-5054
+    command: ["-h", "127.0.0.1", "-p", "5054"]
+    volumes: ["wal-5054:/data"]
+
+# explicit names: `make run` uses the same volumes
+volumes:
+  wal-5050:
+    name: knuckles-wal-5050
+  wal-5051:
+    name: knuckles-wal-5051
+  wal-5052:
+    name: knuckles-wal-5052
+  wal-5053:
+    name: knuckles-wal-5053
+  wal-5054:
+    name: knuckles-wal-5054
