@@ -28,9 +28,11 @@ KnucklesDB uses a paging algorithm that is an implementation of the clock algori
 This algorithm is particularly useful because it allows clients to set a heartbeat time that can be relatively high, such as four seconds.
 
 ## Custom TTL
-Each key can choose how often the clock algorithm checks it. The interval, in seconds, is written in the key itself, between a `*` and a `/`:
+Each key can choose how often the clock algorithm checks it. The interval, in seconds, is written in the key itself, between a `*` and a `/`. The name can go after the TTL, before it, or on both sides:
 ```
-<name>*<seconds>/<rest>
+*<seconds>/<name>
+<name>*<seconds>/
+<name>*<seconds>/<name>
 ```
 
 A key is evicted at the second check after its last write, so a TTL of `N` is written as `N+N`: the key is removed between `N` and `2N` seconds after the last write.
@@ -38,11 +40,12 @@ A key is evicted at the second check after its last write, so a TTL of `N` is wr
 | Key | TTL | Evicted after the last write |
 |---|---|---|
 | `orders` | 3+3 (default) | 3–6 seconds |
+| `*7/orders` | 7+7 | 7–14 seconds |
 | `orders*1/` | 1+1 | 1–2 seconds |
 | `orders*4/eu` | 4+4 | 4–8 seconds |
 
 * `<seconds>` must be an integer from 1 to 86400 (one day). Keys without a TTL, or with an invalid one (zero, negative, too large or not a number), use the default.
-* The TTL is part of the key: read it with the same full key used to write it. `orders*1/` and `orders*4/` are two different keys.
+* The TTL is part of the key: read it with the same full key used to write it. `*7/orders`, `orders*7/` and `orders` are three different keys.
 
 A supervisor manages the TTLs. Each distinct TTL has its own worker, a goroutine that runs the clock algorithm at that interval, and keys with the same TTL share the same worker. Workers are created when a TTL is used for the first time, up to 250 including the default one. A worker that receives no writes for 60 seconds, or for three times its interval if longer, is stopped; it is created again when needed. The default worker is never stopped.
 
