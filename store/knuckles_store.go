@@ -21,7 +21,9 @@
 package store
 
 import (
+	"bytes"
 	"knucklesdb/consensus"
+	"strconv"
 )
 
 type KnucklesMap struct {
@@ -37,21 +39,21 @@ type KnucklesMap struct {
 	// pointer to the hash function implementation
 	hasher *SpookyHash
 
-	updateQueue *SingularUpdateQueue
+	supervisor *Supervisor
 
 	walAPI *Recover
 
 	bufferToInfect *consensus.InfectionBuffer
 }
 
-func NewKnucklesMap(bPool *BufferPool, t *AddressBinder, h *SpookyHash, queue *SingularUpdateQueue, walAPI *Recover,
+func NewKnucklesMap(bPool *BufferPool, t *AddressBinder, h *SpookyHash, supervisor *Supervisor, walAPI *Recover,
 	buffer *consensus.InfectionBuffer) *KnucklesMap {
 	return &KnucklesMap{
 		size:              0,
 		bufferPool:        bPool,
 		addressTranslator: t,
 		hasher:            h,
-		updateQueue:       queue,
+		supervisor:        supervisor,
 		walAPI:            walAPI,
 		bufferToInfect:    buffer,
 	}
@@ -68,10 +70,12 @@ func (k *KnucklesMap) Set(key []byte, value []byte, version int, infectionFlag b
 		pageID uint32
 	)
 
+	ttl := findTTL(key)
+
 	hash = k.hasher.Hash32(key)
 	pageID = k.addressTranslator.TranslateHash(hash)
 	k.bufferPool.WritePage(int(pageID), key, value, version)
-	k.updateQueue.AddVictimPage(NewVictim(key, int(pageID)))
+	k.supervisor.Forward(NewVictim(key, int(pageID), ttl))
 
 	// write the operation to the WAL to reach strong durability.
 	k.walAPI.SetOperationWAL(hash, key, value)
@@ -100,4 +104,19 @@ func (k *KnucklesMap) Get(key []byte) (error, []byte, int) {
 	pageID = k.addressTranslator.TranslateHash(hash)
 	err, value, version := k.bufferPool.ReadPage(int(pageID), key)
 	return err, value, version
+}
+
+func findTTL(key []byte) int {
+	_, rest, ok := bytes.Cut(key, []byte("*"))
+	if !ok {
+		return 0
+	}
+
+	val, _, ok := bytes.Cut(rest, []byte("/"))
+	if !ok {
+		return 0
+	}
+
+	ttl, _ := strconv.Atoi(string(val))
+	return ttl
 }

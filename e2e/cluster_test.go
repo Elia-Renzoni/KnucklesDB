@@ -105,10 +105,9 @@ func startReplica(host, port string) *testReplica {
 	swimFailureDetector := swim.NewSWIMFailureDetector(joiner, cluster, marshaler, kHelperNodes, routineSchedulingTime, timeoutDuration, infoLogger, errorsLogger, spreader)
 
 	bufferPool := store.NewBufferPool()
-	failureDetector := store.NewDetectorBuffer(bufferPool, infoLogger)
-	updateQueue := store.NewSingularUpdateQueue(failureDetector)
+	supervisor := store.NewSupervisor(bufferPool, infoLogger)
 	recover := store.NewRecover(queueUpdateLogger, walLogger, infoLogger)
-	storeMap := store.NewKnucklesMap(bufferPool, store.NewAddressBinder(), store.NewSpookyHash(1), updateQueue, recover, infectionBuffer)
+	storeMap := store.NewKnucklesMap(bufferPool, store.NewAddressBinder(), store.NewSpookyHash(1), supervisor, recover, infectionBuffer)
 	replica := node.NewReplica(host, port, replicaUUID, storeMap, timeoutDuration, marshaler, joiner, errorsLogger, infoLogger, spreader, gossipAntiEntropy, versioningUtils, syncJoin)
 
 	correctPort, _ := strconv.Atoi(port)
@@ -117,7 +116,6 @@ func startReplica(host, port string) *testReplica {
 	}
 
 	go swimFailureDetector.ClusterFailureDetection()
-	go updateQueue.UpdateQueueReader()
 	go queueUpdateLogger.EntryReader()
 	go infectionBuffer.ReadInfectionToSpread()
 	go antiEntropy.ScheduleAntiEntropy()

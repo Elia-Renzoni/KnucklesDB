@@ -11,10 +11,7 @@
 *   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 *   See the License for the specific language governing permissions and
 *   limitations under the License.
-*/
-
-
-
+ */
 
 /**
 *	This file contains the structure of a cache page stored in the buffer queue
@@ -28,12 +25,14 @@ type Victim struct {
 	epoch  bool
 	key    []byte
 	pageID int
+	ttl    int
 }
 
-func NewVictim(key []byte, pid int) *Victim {
+func NewVictim(key []byte, pid int, ttl int) *Victim {
 	return &Victim{
 		epoch:  true,
 		key:    key,
 		pageID: pid,
+		ttl:    ttl,
 	}
 }
