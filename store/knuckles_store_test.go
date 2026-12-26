@@ -34,17 +34,16 @@ func TestSet(t *testing.T) {
 		hash = store.NewSpookyHash(1)
 		errLogger = wal.NewErrorsLogger()
 		infoLogger = wal.NewInfoLogger()
-		detector = store.NewDetectorBuffer(bPool, infoLogger)
-		queue = store.NewSingularUpdateQueue(detector)
+		supervisor = store.NewSupervisor(bPool, infoLogger)
 		walLogger = wal.NewWAL(errLogger)
 		recover = store.NewRecover(wal.NewLockFreeQueue(walLogger, infoLogger), walLogger, infoLogger)
 		infection = consensus.NewInfectionBuffer(vvector.NewVersionVectorMarshaler(), errLogger)
-		kMap = store.NewKnucklesMap(bPool, binder, hash, queue, recover, infection)
+		kMap = store.NewKnucklesMap(bPool, binder, hash, supervisor, recover, infection)
 	)
 
-	// Set hands the entries to these goroutines. The WAL reader is not
+	// Set hands the entries to this goroutine and to the supervisor, which
+	// starts its own workers. The WAL reader is not
 	// started: its queue is buffered, so the test doesn't write wal.txt.
-	go queue.UpdateQueueReader()
 	go infection.ReadInfectionToSpread()
 
 	kMap.Set([]byte("/foo"), []byte("192.78.55.55"), 0, true)

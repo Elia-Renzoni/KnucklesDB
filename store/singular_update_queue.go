@@ -28,14 +28,19 @@ import (
 )
 
 type SingularUpdateQueue struct {
-	updateQueue    chan *Victim
-	detectorBuffer *DetectorBuffer
+	updateQueue        chan *Victim
+	stopCh             chan struct{}
+	detectorBuffer     *DetectorBuffer
+	idleTime           time.Time
+	clockSweepDuration time.Duration
 }
 
-func NewSingularUpdateQueue(clockBuffer *DetectorBuffer) *SingularUpdateQueue {
+func NewSingularUpdateQueue(clockBuffer *DetectorBuffer, clockSweepDuration time.Duration) *SingularUpdateQueue {
 	return &SingularUpdateQueue{
-		updateQueue:    make(chan *Victim),
-		detectorBuffer: clockBuffer,
+		updateQueue:        make(chan *Victim),
+		stopCh:             make(chan struct{}),
+		detectorBuffer:     clockBuffer,
+		clockSweepDuration: clockSweepDuration,
 	}
 }
 
@@ -45,7 +50,12 @@ func NewSingularUpdateQueue(clockBuffer *DetectorBuffer) *SingularUpdateQueue {
 *
  */
 func (s *SingularUpdateQueue) AddVictimPage(page *Victim) {
+	s.idleTime = time.Now()
 	s.updateQueue <- page
+}
+
+func (s *SingularUpdateQueue) DestroyQueueReader() {
+	s.stopCh <- struct{}{}
 }
 
 /**
@@ -57,7 +67,7 @@ func (s *SingularUpdateQueue) AddVictimPage(page *Victim) {
  */
 func (s *SingularUpdateQueue) UpdateQueueReader() {
 	s.detectorBuffer.logger.ReportInfo("Clock Algorithm ON")
-	ticker := time.NewTicker(3 * time.Second)
+	ticker := time.NewTicker(s.clockSweepDuration)
 
 	for {
 		select {
@@ -70,6 +80,8 @@ func (s *SingularUpdateQueue) UpdateQueueReader() {
 			}
 		case <-ticker.C:
 			s.detectorBuffer.ClockPageEviction()
+		case <-s.stopCh:
+			return
 		}
 	}
 }

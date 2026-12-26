@@ -11,10 +11,7 @@
 *   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 *   See the License for the specific language governing permissions and
 *   limitations under the License.
-*/
-
-
-
+ */
 
 package main
 
@@ -48,7 +45,6 @@ func main() {
 	syncJoin.Add(1)
 	flag.Parse()
 
-	
 	errorsLogger := wal.NewErrorsLogger()
 	infoLogger := wal.NewInfoLogger()
 
@@ -76,10 +72,9 @@ func main() {
 	addressBind := store.NewAddressBinder()
 	hashAlgorithm := store.NewSpookyHash(1)
 
-	failureDetector := store.NewDetectorBuffer(bufferPool, infoLogger)
-	updateQueue := store.NewSingularUpdateQueue(failureDetector)
+	supervisor := store.NewSupervisor(bufferPool, infoLogger)
 	recover := store.NewRecover(queueUpdateLogger, walLogger, infoLogger)
-	storeMap := store.NewKnucklesMap(bufferPool, addressBind, hashAlgorithm, updateQueue, recover, infectionBuffer)
+	storeMap := store.NewKnucklesMap(bufferPool, addressBind, hashAlgorithm, supervisor, recover, infectionBuffer)
 	replica := node.NewReplica(*host, *port, replicaUUID, storeMap, timeoutDuration, marshaler, joiner, errorsLogger, infoLogger, spreader, gossipAntiEntropy, versioningUtils, syncJoin)
 
 	// start recovery session if needed
@@ -98,7 +93,6 @@ func main() {
 	}
 
 	go swimFailureDetector.ClusterFailureDetection()
-	go updateQueue.UpdateQueueReader()
 	go queueUpdateLogger.EntryReader()
 	go infectionBuffer.ReadInfectionToSpread()
 	go antiEntropy.ScheduleAntiEntropy()
