@@ -58,7 +58,9 @@ The WAL was implemented without global mutexes, as they can create bottlenecks a
 The recovery phase does not rely on distributed snapshots aimed at recovering a global view of the state. This is because KnucklesDB is an eventually consistent database, and it is therefore legitimate for the state to present inconsistencies upon reboot. This design choice simplifies the recovery phase, making it faster.
 
 ## How To Run
-The `Makefile` builds the server and runs one node or a whole cluster on localhost. Each node runs in its own folder under `.cluster/`, with its own log (`node.log`) and WAL (`wal.txt`). The seed node is `127.0.0.1:5050`, as configured in `server/join.yaml`.
+The `Makefile` builds a container image (`Containerfile`) and runs one node with `podman`, or a whole cluster with `podman-compose` (`podman-compose.yml`). Each node runs in its own container, `knuckles-<port>`, and keeps its WAL in its own volume, `knuckles-wal-<port>`, so the WAL survives a restart. The seed node is `127.0.0.1:5050`.
+
+You need Linux with `podman` and `podman-compose`. The containers use the host network, because the seed address `127.0.0.1:5050` is fixed in the gossip: all the nodes must share the same loopback, each with its own port.
 
 ### Single Node
 In the first terminal, start the seed node in the foreground (Ctrl+C to stop it):
@@ -101,24 +103,30 @@ make get-all KEY=svc
 
 The replicas receive the key through the gossip, which starts once the seed has collected at least 5 writes and sends each batch to a random replica. A replica can therefore answer `Cache Miss` for a few seconds. A single `make set` is not enough to reach the replicas: use `make set-loop`.
 
-Follow a node, then stop the cluster:
+Monitor the nodes, follow the log of one of them, then stop the cluster:
 ```
-tail -f .cluster/n5051/node.log
+make status             # which nodes are up
+make monitor            # live resource usage, Ctrl+C to stop
+make logs NODE=5051    # Ctrl+C to stop following
 make stop
 ```
 
 ### Commands
 | Command | Description |
 |---|---|
-| `make build` | Builds the server binary into `bin/knuckles`. |
-| `make run [PORT=5050]` | Runs one node in the foreground. With a port other than 5050, the node joins the seed. |
-| `make cluster [NODES=3]` | Runs `NODES` nodes in the background, from port 5050. |
-| `make stop` | Stops the nodes started by `make cluster`. |
+| `make image` | Builds the container image. `run` and `cluster` do it automatically. |
+| `make build` | Builds the server binary into `bin/knuckles`, without containers. |
+| `make run [PORT=5050]` | Runs one node in a container, in the foreground. With a port other than 5050, the node joins the seed. |
+| `make cluster [NODES=3]` | Runs `NODES` containers in the background, from port 5050. Up to 5: to have more, add services to `podman-compose.yml`. |
+| `make stop` | Stops and removes the containers started by `make cluster`. The WAL volumes are kept. |
+| `make logs [NODE=5050]` | Follows the log of the node. |
+| `make status` | Shows the state of every node, including the ones that crashed. |
+| `make monitor [EVERY=1]` | Shows live CPU, memory, disk and process usage of the running nodes, until Ctrl+C. |
 | `make set KEY=k VALUE=v [NODE=5050]` | Writes the key once on the node. |
 | `make set-loop KEY=k VALUE=v [NODE=5050] [EVERY=1]` | Writes the key every `EVERY` seconds, as the client does, until Ctrl+C. |
 | `make get KEY=k [NODE=5050]` | Reads the key from the node. |
 | `make get-all KEY=k [NODES=3]` | Reads the key from every node of the cluster. It only reads: it does not trigger the replication. |
-| `make clean` | Stops the cluster and deletes `bin/` and `.cluster/` (logs and WAL files). |
+| `make clean` | Stops the cluster and deletes `bin/`, the container image and the WAL volumes. |
 
 `set`, `set-loop` and `get` use `curl` in `telnet://` mode, which sends the JSON message over a plain TCP connection. Keys and values are sent in base64, because the server reads them as `[]byte`.
 
